@@ -1,0 +1,5 @@
+DROP TABLE IF EXISTS activity_logs;
+DROP TABLE IF EXISTS settings;
+DROP TABLE IF EXISTS api_keys;
+DROP TABLE IF EXISTS devices;
+DROP TABLE IF EXISTS schema_migrations;

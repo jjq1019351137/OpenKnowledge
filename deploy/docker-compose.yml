@@ -1,0 +1,20 @@
+services:
+  openknowledge:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: openknowledge:latest
+    container_name: openknowledge
+    restart: unless-stopped
+    environment:
+      OK_HOST: "0.0.0.0"
+      OK_PORT: "8080"
+      OK_DATA_DIR: "/data"
+      OK_STATIC_DIR: "/app/web"
+      OK_BUSY_TIMEOUT_MS: "5000"
+      OK_BACKUP_RETAIN: "10"
+    # LAN access: all interfaces. Tighten to "192.168.10.88:8080:8080" if needed.
+    ports:
+      - "8080:8080"
+    volumes:
+      - ../data:/data
