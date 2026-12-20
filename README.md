@@ -61,9 +61,12 @@ docker compose up --build -d
 docker exec -it openknowledge openknowledge key create --device "docker" --platform linux
 ```
 
-CI 在 `main` / `v*` 标签推送时构建镜像并发布到 GHCR：
+CI 在 `main` / `v*` 标签推送时构建镜像并发布到：
 
-`ghcr.io/jjq1019351137/openknowledge:latest`（及 semver 标签）。
+- Docker Hub：`jjq19920608/openknowledge:latest`（及 semver）
+- GHCR：`ghcr.io/jjq1019351137/openknowledge:latest`
+
+需在仓库 Settings → Secrets 配置 `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN`。
 
 ## 阶段进度
 
