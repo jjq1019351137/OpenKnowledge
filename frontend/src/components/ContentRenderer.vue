@@ -143,10 +143,13 @@ watch(html, () => setTimeout(bindCopy, 0))
   position: relative;
   z-index: 1;
   display: inline-block;
-  background: #fff;
-  padding: 0 10px;
+  background: #c6f6d5;
+  padding: 1px 10px;
   font-size: 12px;
-  color: #656d76;
+  font-weight: 600;
+  color: #17633a;
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px rgba(34, 139, 70, 0.28);
 }
 .ok-hr-solid::before,
 .ok-hr-dashed::before,

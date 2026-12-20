@@ -10,6 +10,10 @@ export function ApplyLayoutMode(arg1) {
   return window['go']['main']['App']['ApplyLayoutMode'](arg1);
 }
 
+export function CreateNewTitle(arg1, arg2) {
+  return window['go']['main']['App']['CreateNewTitle'](arg1, arg2);
+}
+
 export function CreateOrMark(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['CreateOrMark'](arg1, arg2, arg3, arg4);
 }
@@ -38,6 +42,10 @@ export function GetDocument(arg1) {
   return window['go']['main']['App']['GetDocument'](arg1);
 }
 
+export function GetDocumentByTitle(arg1) {
+  return window['go']['main']['App']['GetDocumentByTitle'](arg1);
+}
+
 export function GetLayoutMode() {
   return window['go']['main']['App']['GetLayoutMode']();
 }
@@ -48,6 +56,10 @@ export function HideWindow() {
 
 export function ImportContent(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['ImportContent'](arg1, arg2, arg3, arg4);
+}
+
+export function IsAlwaysOnTop() {
+  return window['go']['main']['App']['IsAlwaysOnTop']();
 }
 
 export function IsBallMode() {
@@ -66,8 +78,12 @@ export function SaveConfig(arg1) {
   return window['go']['main']['App']['SaveConfig'](arg1);
 }
 
-export function SearchDocuments(arg1) {
-  return window['go']['main']['App']['SearchDocuments'](arg1);
+export function SearchDocuments(arg1, arg2) {
+  return window['go']['main']['App']['SearchDocuments'](arg1, arg2);
+}
+
+export function SetAlwaysOnTop(arg1) {
+  return window['go']['main']['App']['SetAlwaysOnTop'](arg1);
 }
 
 export function ShowMainWindow() {
@@ -80,6 +96,10 @@ export function ShowQuickSearch() {
 
 export function TestConnection() {
   return window['go']['main']['App']['TestConnection']();
+}
+
+export function ToggleAlwaysOnTop() {
+  return window['go']['main']['App']['ToggleAlwaysOnTop']();
 }
 
 export function ToggleBallMode() {

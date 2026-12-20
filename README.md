@@ -61,6 +61,10 @@ docker compose up --build -d
 docker exec -it openknowledge openknowledge key create --device "docker" --platform linux
 ```
 
+CI 在 `main` / `v*` 标签推送时构建镜像并发布到 GHCR：
+
+`ghcr.io/jjq1019351137/openknowledge:latest`（及 semver 标签）。
+
 ## 阶段进度
 
 见 `docs/ROADMAP.md`。当前 V1 主路径：Phase 0–5 已实现；Phase 3 跨平台真机待补；Phase 6 AI 增强为可选扩展。

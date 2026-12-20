@@ -111,13 +111,53 @@ func (a *App) ApplyAppearance() {
 	if a.cfg.GlassEnabled {
 		alpha = uint8(op * 255 / 100)
 	}
-	// Keep a light tint; CSS backdrop-filter does the frost.
-	runtime.WindowSetBackgroundColour(a.ctx, 245, 248, 252, alpha)
+	r, g, b := themeRGB(a.cfg.UITheme)
+	runtime.WindowSetBackgroundColour(a.ctx, r, g, b, alpha)
+	runtime.WindowSetAlwaysOnTop(a.ctx, a.cfg.AlwaysOnTop)
 	runtime.EventsEmit(a.ctx, "appearance", map[string]any{
 		"glass_enabled": a.cfg.GlassEnabled,
 		"glass_blur":    a.cfg.GlassBlur,
 		"opacity":       op,
+		"ui_theme":      a.cfg.UITheme,
+		"always_on_top": a.cfg.AlwaysOnTop,
 	})
+}
+
+func (a *App) IsAlwaysOnTop() bool {
+	return a.cfg.AlwaysOnTop
+}
+
+func (a *App) SetAlwaysOnTop(on bool) error {
+	a.cfg.AlwaysOnTop = on
+	_ = config.Save(a.cfg)
+	if a.ctx != nil {
+		runtime.WindowSetAlwaysOnTop(a.ctx, on)
+		runtime.EventsEmit(a.ctx, "always-on-top", on)
+	}
+	return nil
+}
+
+func (a *App) ToggleAlwaysOnTop() (bool, error) {
+	on := !a.cfg.AlwaysOnTop
+	if err := a.SetAlwaysOnTop(on); err != nil {
+		return a.cfg.AlwaysOnTop, err
+	}
+	return on, nil
+}
+
+func themeRGB(theme string) (uint8, uint8, uint8) {
+	switch theme {
+	case "black":
+		return 32, 36, 40
+	case "orange":
+		return 255, 244, 230
+	case "pink":
+		return 255, 240, 245
+	case "white":
+		return 255, 255, 255
+	default: // system → light default; CSS prefers-color-scheme handles dark
+		return 245, 248, 252
+	}
 }
 
 func (a *App) GetLayoutMode() string {
@@ -135,7 +175,7 @@ func (a *App) ApplyLayoutMode(mode string) error {
 	a.mu.Lock()
 	if a.ballMode {
 		a.mu.Unlock()
-		return fmt.Errorf("请先退出悬浮球模式")
+		return fmt.Errorf("请先退出悬浮窗模式")
 	}
 	a.mu.Unlock()
 
@@ -145,12 +185,14 @@ func (a *App) ApplyLayoutMode(mode string) error {
 	a.cfg.LayoutMode = mode
 	_ = config.Save(a.cfg)
 
-	runtime.WindowSetAlwaysOnTop(a.ctx, false)
+	// Keep user pin preference across layout changes; clear max so edges stay free-resize.
+	runtime.WindowSetAlwaysOnTop(a.ctx, a.cfg.AlwaysOnTop)
+	runtime.WindowSetMaxSize(a.ctx, 0, 0)
 	if mode == "portrait" {
-		runtime.WindowSetMinSize(a.ctx, 360, 520)
+		runtime.WindowSetMinSize(a.ctx, 360, 400)
 		runtime.WindowSetSize(a.ctx, 400, 600)
 	} else {
-		runtime.WindowSetMinSize(a.ctx, 640, 480)
+		runtime.WindowSetMinSize(a.ctx, 360, 400)
 		runtime.WindowSetSize(a.ctx, 800, 600)
 	}
 	runtime.WindowShow(a.ctx)
@@ -181,7 +223,7 @@ func (a *App) EnterBallMode() error {
 
 	const ball = 64
 	runtime.WindowSetAlwaysOnTop(a.ctx, true)
-	// Fully transparent chrome so CSS circle shows as a real ball.
+	// Transparent chrome; CSS draws a square tile (not a sphere).
 	runtime.WindowSetBackgroundColour(a.ctx, 0, 0, 0, 0)
 	runtime.WindowSetMaxSize(a.ctx, ball, ball)
 	runtime.WindowSetMinSize(a.ctx, ball, ball)
@@ -224,10 +266,10 @@ func (a *App) ExitBallMode() error {
 	sx, sy, sw, sh := a.savedX, a.savedY, a.savedW, a.savedH
 	a.mu.Unlock()
 
-	runtime.WindowSetAlwaysOnTop(a.ctx, false)
-	// Clear ball size lock before restoring layout.
-	runtime.WindowSetMaxSize(a.ctx, 10000, 10000)
-	runtime.WindowSetMinSize(a.ctx, 360, 480)
+	runtime.WindowSetAlwaysOnTop(a.ctx, a.cfg.AlwaysOnTop)
+	// Clear ball size lock so free border resize works again.
+	runtime.WindowSetMaxSize(a.ctx, 0, 0)
+	runtime.WindowSetMinSize(a.ctx, 360, 400)
 	_ = a.ApplyLayoutMode(a.cfg.LayoutMode)
 	a.ApplyAppearance()
 	if sw > 0 && sh > 0 {
@@ -453,6 +495,67 @@ func (a *App) CreateOrMark(title, content, markTarget string, markLevel int) (sa
 	return a.UpsertDocument(title, content, tm, cm)
 }
 
+// CreateNewTitle creates a brand-new document by unique title (fails if title exists).
+func (a *App) CreateNewTitle(title, content string) (saveResult, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return saveResult{OK: false, Message: "请输入新标题（唯一 ID）"}, nil
+	}
+	if strings.TrimSpace(a.cfg.APIKey) == "" {
+		return saveResult{OK: false, Message: "未配置 API Key"}, fmt.Errorf("未配置 API Key")
+	}
+	body := map[string]any{
+		"title":              title,
+		"type":               "text",
+		"raw_content":        content,
+		"normalized_content": content,
+		"source_platform":    "desktop",
+	}
+	base := strings.TrimRight(a.cfg.ServerURL, "/")
+	b, _ := json.Marshal(body)
+	req, err := http.NewRequest(http.MethodPost, base+"/api/v1/documents", bytes.NewReader(b))
+	if err != nil {
+		return saveResult{OK: false, Message: err.Error()}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+a.cfg.APIKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := a.client.Do(req)
+	if err != nil {
+		return saveResult{OK: false, Message: err.Error()}, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode == http.StatusConflict {
+		return saveResult{OK: false, Message: "标题已存在，请换一个唯一标题"}, nil
+	}
+	if resp.StatusCode >= 300 {
+		return saveResult{OK: false, Message: fmt.Sprintf("API %d: %s", resp.StatusCode, string(raw))}, fmt.Errorf("API %d", resp.StatusCode)
+	}
+	var env struct {
+		Success bool `json:"success"`
+		Data    struct {
+			ID string `json:"id"`
+		} `json:"data"`
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return saveResult{OK: false, Message: err.Error()}, err
+	}
+	if !env.Success {
+		msg := "创建失败"
+		if env.Error != nil && env.Error.Message != "" {
+			msg = env.Error.Message
+		}
+		return saveResult{OK: false, Message: msg}, fmt.Errorf("%s", msg)
+	}
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "clipboard-saved", env.Data.ID)
+	}
+	return saveResult{OK: true, DocumentID: env.Data.ID, Message: "已新建标题", Created: true}, nil
+}
+
 func (a *App) UpsertDocument(title, content string, titleMark, contentMark int) (saveResult, error) {
 	return a.UpsertDocumentTyped(title, content, "mixed", titleMark, contentMark)
 }
@@ -613,16 +716,23 @@ func (a *App) GetDocument(id string) (docView, error) {
 	}, nil
 }
 
-func (a *App) SearchDocuments(query string) ([]searchHit, error) {
+// SearchDocuments scope: title（仅标题）| hybrid（本地向量混合）| full（全文 FTS）。
+func (a *App) SearchDocuments(query string, scope string) ([]searchHit, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return []searchHit{}, nil
+	}
+	scope = strings.ToLower(strings.TrimSpace(scope))
+	switch scope {
+	case "title", "hybrid", "full":
+	default:
+		scope = "title"
 	}
 	if strings.TrimSpace(a.cfg.APIKey) == "" {
 		return nil, fmt.Errorf("未配置 API Key")
 	}
 	base := strings.TrimRight(a.cfg.ServerURL, "/")
-	payload, _ := json.Marshal(map[string]any{"query": query, "sort": "relevance"})
+	payload, _ := json.Marshal(map[string]any{"query": query, "scope": scope, "sort": "relevance"})
 	req, err := http.NewRequest(http.MethodPost, base+"/api/v1/search", bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
@@ -658,45 +768,116 @@ func (a *App) SearchDocuments(query string) ([]searchHit, error) {
 	return out, nil
 }
 
-func (a *App) getDocumentContentByTitle(title string) (string, error) {
+// GetDocumentByTitle loads a document by exact title (for edit-page refresh).
+func (a *App) GetDocumentByTitle(title string) (docView, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return docView{}, fmt.Errorf("标题不能为空")
+	}
 	if strings.TrimSpace(a.cfg.APIKey) == "" {
-		return "", fmt.Errorf("未配置 API Key")
+		return docView{}, fmt.Errorf("未配置 API Key")
 	}
 	base := strings.TrimRight(a.cfg.ServerURL, "/")
 	req, err := http.NewRequest(http.MethodGet, base+"/api/v1/documents/by-title?title="+url.QueryEscape(title), nil)
 	if err != nil {
-		return "", err
+		return docView{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+a.cfg.APIKey)
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return "", err
+		return docView{}, err
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode == http.StatusNotFound {
-		return "", nil
+		return docView{}, fmt.Errorf("未找到标题：%s", title)
 	}
 	if resp.StatusCode >= 300 {
-		return "", fmt.Errorf("API %d: %s", resp.StatusCode, string(raw))
+		return docView{}, fmt.Errorf("API %d: %s", resp.StatusCode, string(raw))
 	}
 	var env struct {
 		Success bool `json:"success"`
 		Data    struct {
+			ID                string `json:"id"`
+			Title             string `json:"title"`
+			Type              string `json:"type"`
 			RawContent        string `json:"raw_content"`
 			NormalizedContent string `json:"normalized_content"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return "", err
+		return docView{}, err
 	}
-	if env.Data.RawContent != "" {
-		return env.Data.RawContent, nil
+	content := env.Data.NormalizedContent
+	if content == "" {
+		content = env.Data.RawContent
 	}
-	return env.Data.NormalizedContent, nil
+	t := env.Data.Title
+	if t == "" {
+		t = title
+	}
+	return docView{
+		ID:      env.Data.ID,
+		Title:   t,
+		Type:    env.Data.Type,
+		Content: content,
+	}, nil
 }
 
-// ImportContent kind=text|code；reverse=true 时新内容置顶并用分割线隔开。
+func (a *App) getDocumentByTitle(title string) (content string, docType string, err error) {
+	doc, err := a.GetDocumentByTitle(title)
+	if err != nil {
+		if strings.Contains(err.Error(), "未找到标题") {
+			return "", "", nil
+		}
+		return "", "", err
+	}
+	return doc.Content, doc.Type, nil
+}
+
+// looksLikeCode: heuristic auto-detect for import/append (no ML).
+func looksLikeCode(s string) bool {
+	t := strings.TrimSpace(s)
+	if t == "" {
+		return false
+	}
+	if strings.HasPrefix(t, "```") || strings.Contains(t, "```") {
+		return true
+	}
+	lines := strings.Split(t, "\n")
+	codeHits := 0
+	for _, ln := range lines {
+		l := strings.TrimSpace(ln)
+		if l == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(l, "func ") || strings.HasPrefix(l, "def ") || strings.HasPrefix(l, "class ") ||
+			strings.HasPrefix(l, "import ") || strings.HasPrefix(l, "package ") || strings.HasPrefix(l, "using ") ||
+			strings.HasPrefix(l, "#include") || strings.HasPrefix(l, "public ") || strings.HasPrefix(l, "private ") ||
+			strings.HasPrefix(l, "const ") || strings.HasPrefix(l, "let ") || strings.HasPrefix(l, "var ") ||
+			strings.HasPrefix(l, "fn ") || strings.HasPrefix(l, "type ") || strings.HasPrefix(l, "interface "):
+			codeHits += 2
+		case strings.ContainsAny(l, "{}[];") || strings.HasSuffix(l, "{") || strings.HasSuffix(l, ";") ||
+			strings.HasSuffix(l, "=>") || (strings.Contains(l, "://") && strings.Contains(l, "=")):
+			codeHits++
+		case strings.HasPrefix(l, "//") || strings.HasPrefix(l, "/*") || strings.HasPrefix(l, "* ") || strings.HasPrefix(l, "# "):
+			codeHits++
+		}
+	}
+	nonEmpty := 0
+	for _, ln := range lines {
+		if strings.TrimSpace(ln) != "" {
+			nonEmpty++
+		}
+	}
+	if nonEmpty == 0 {
+		return false
+	}
+	return codeHits >= 2 || float64(codeHits)/float64(nonEmpty) >= 0.35
+}
+
+// ImportContent kind=text|code|auto；reverse=true 时新内容置顶并用分割线隔开。
 func (a *App) ImportContent(title, content, kind string, reverse bool) (saveResult, error) {
 	title = strings.TrimSpace(title)
 	content = strings.TrimSpace(content)
@@ -706,16 +887,34 @@ func (a *App) ImportContent(title, content, kind string, reverse bool) (saveResu
 	if content == "" {
 		return saveResult{OK: false, Message: "内容不能为空"}, nil
 	}
-	// Body stays plain text (no ``` fences). kind only sets document type metadata;
-	// desktop read view always renders as text — never code box / copy button.
-	block := content
-	docType := "text"
-	if kind == "code" {
-		docType = "code"
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	if kind == "auto" || kind == "" {
+		if looksLikeCode(content) {
+			kind = "code"
+		} else {
+			kind = "text"
+		}
 	}
-	existing, err := a.getDocumentContentByTitle(title)
+	// kind=code → wrap markdown fences so Win/Web 阅读页均显示代码框。
+	block := content
+	if kind == "code" {
+		if !strings.HasPrefix(strings.TrimSpace(block), "```") {
+			block = "```\n" + strings.TrimRight(block, "\n") + "\n```"
+		}
+	}
+	existing, existingType, err := a.getDocumentByTitle(title)
 	if err != nil {
 		return saveResult{OK: false, Message: err.Error()}, err
+	}
+	docType := existingType
+	if docType == "" {
+		if kind == "code" {
+			docType = "code"
+		} else {
+			docType = "mixed"
+		}
+	} else if kind == "code" && (docType == "plain_text" || docType == "text") {
+		docType = "mixed"
 	}
 	// Local wall-clock so formatTs matches user expectation (not UTC Z).
 	ts := time.Now().Format("2006-01-02T15:04:05")

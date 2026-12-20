@@ -21,6 +21,7 @@ function logout() {
         <el-menu-item index="/export">聚合导出</el-menu-item>
         <el-menu-item index="/calendar">开发日历</el-menu-item>
         <el-menu-item index="/admin/marks">标记管理</el-menu-item>
+        <el-menu-item index="/admin/keys">Key 管理</el-menu-item>
         <el-menu-item index="/documents/new">新建知识</el-menu-item>
       </el-menu>
       <div class="aside-foot">

@@ -152,6 +152,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	var q search.Query
 	if r.Method == http.MethodGet {
 		q.Query = r.URL.Query().Get("query")
+		q.Scope = r.URL.Query().Get("scope")
 		q.Sort = r.URL.Query().Get("sort")
 		q.SourcePlatform = r.URL.Query().Get("source_platform")
 		q.Page, _ = strconv.Atoi(r.URL.Query().Get("page"))

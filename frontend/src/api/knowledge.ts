@@ -90,6 +90,34 @@ export async function authMe() {
   return apiData<{ device: { id: string; name: string; platform: string } }>(api.get('/api/v1/auth/me'))
 }
 
+export type ApiKeyItem = {
+  id: string
+  device_id: string
+  key_prefix: string
+  status: string
+  created_at: string
+  revoked_at?: string | null
+  device_name: string
+  platform: string
+}
+
+export async function listApiKeys() {
+  return apiData<{ items: ApiKeyItem[] }>(api.get('/api/v1/keys'))
+}
+
+export async function createApiKey(name: string, platform = 'web') {
+  return apiData<{
+    device: { id: string; name: string; platform: string }
+    key: { id: string; key_prefix: string; status: string }
+    api_key: string
+    message: string
+  }>(api.post('/api/v1/keys', { name, platform }))
+}
+
+export async function revokeApiKey(id: string) {
+  return apiData<{ revoked: boolean; id: string }>(api.post(`/api/v1/keys/${id}/revoke`))
+}
+
 export async function uploadAttachment(documentId: string, file: File) {
   const fd = new FormData()
   fd.append('file', file)

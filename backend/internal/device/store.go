@@ -158,6 +158,43 @@ FROM api_keys ORDER BY created_at ASC`)
 	return out, rows.Err()
 }
 
+// KeyListItem joins device info for admin UI (never includes plaintext/hash).
+type KeyListItem struct {
+	APIKey
+	DeviceName string `json:"device_name"`
+	Platform   string `json:"platform"`
+}
+
+func (s *Store) ListKeysDetailed(ctx context.Context) ([]KeyListItem, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT k.id, k.device_id, k.key_prefix, k.status, k.created_at, k.revoked_at, k.rotated_from_id,
+       d.name, d.platform
+FROM api_keys k
+JOIN devices d ON d.id = k.device_id
+ORDER BY k.created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []KeyListItem
+	for rows.Next() {
+		var it KeyListItem
+		var rev, rot sql.NullString
+		if err := rows.Scan(&it.ID, &it.DeviceID, &it.KeyPrefix, &it.Status, &it.CreatedAt, &rev, &rot,
+			&it.DeviceName, &it.Platform); err != nil {
+			return nil, err
+		}
+		if rev.Valid {
+			it.RevokedAt = &rev.String
+		}
+		if rot.Valid {
+			it.RotatedFromID = &rot.String
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) GetDevice(ctx context.Context, id string) (Device, error) {
 	var d Device
 	var last, rev sql.NullString

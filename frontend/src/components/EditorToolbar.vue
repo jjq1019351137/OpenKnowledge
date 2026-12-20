@@ -4,7 +4,7 @@ import { DIVIDER_STYLES, makeDivider, wrapCodeBlock, type DividerStyle } from '@
 
 const props = defineProps<{
   getSelection: () => { start: number; end: number; value: string }
-  apply: (next: string, cursor?: number) => void
+  apply: (next: string, cursor?: number, selEnd?: number) => void
 }>()
 
 const blockType = ref<'plain' | 'code' | 'quote'>('plain')
@@ -21,7 +21,9 @@ function wrap(before: string, after = before) {
   const selected = value.slice(start, end) || '文本'
   const next = value.slice(0, start) + before + selected + after + value.slice(end)
   pushHist(value)
-  props.apply(next, start + before.length + selected.length + after.length)
+  // Keep selection on the same text (not jump caret to end → scroll bottom).
+  const a = start + before.length
+  props.apply(next, a, a + selected.length)
 }
 
 function linePrefix(prefix: string) {
@@ -36,14 +38,15 @@ function linePrefix(prefix: string) {
     .join('\n')
   const next = value.slice(0, lineStart) + nextBlock + value.slice(lineEnd)
   pushHist(value)
-  props.apply(next, lineStart + nextBlock.length)
+  props.apply(next, lineStart, lineStart + nextBlock.length)
 }
 
 function insert(snippet: string) {
   const { start, end, value } = sel()
   const next = value.slice(0, start) + snippet + value.slice(end)
   pushHist(value)
-  props.apply(next, start + snippet.length)
+  const pos = start + snippet.length
+  props.apply(next, pos, pos)
 }
 
 function pushHist(v: string) {
@@ -70,7 +73,9 @@ function insertCode() {
   const block = wrapCodeBlock(selected, '')
   const next = value.slice(0, start) + block + value.slice(end)
   pushHist(value)
-  props.apply(next, start + block.length)
+  // Select inner code (between fences), keep viewport stable.
+  const innerStart = start + block.indexOf(selected)
+  props.apply(next, innerStart, innerStart + selected.length)
 }
 
 function insertLink() {

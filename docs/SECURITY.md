@@ -32,9 +32,9 @@
 
 ## 2. API Key 生命周期
 
-### 2.1 创建（CLI）
+### 2.1 创建（CLI 或 Web）
 
-1. 管理员在服务器执行 `openknowledge key create`。
+1. 管理员在服务器执行 `openknowledge key create`，或在 Web「Key 管理」页通过 `POST /api/v1/keys` 创建（需已有有效 Key 鉴权）。
 2. 生成高熵随机 Key（建议 ≥ 256 bit，带前缀如 `ok_`）。
 3. 计算哈希入库；保存 `key_prefix` 便于列表辨认。
 4. **仅一次**向 stdout 打印明文 Key。
@@ -63,7 +63,8 @@
 
 ### 2.5 HTTP 是否可创建 Key
 
-默认：**不可**。仅 CLI（或 docker exec）。  
+默认：**允许**（单用户私有化；Web Key 管理页）。明文仍仅创建时返回一次，禁止入库/写日志。  
+备选收紧：仅 CLI（或 docker exec）。  
 若未来管理 UI 需要，须另议 CSRF/二次确认与审计。
 
 ---

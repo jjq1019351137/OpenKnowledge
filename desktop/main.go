@@ -30,8 +30,8 @@ func main() {
 	fileMenu.AddText("保存剪贴板", keys.CmdOrCtrl("s"), func(_ *menu.CallbackData) {
 		_, _ = app.SaveClipboard()
 	})
-	fileMenu.AddText("切换悬浮球", nil, func(_ *menu.CallbackData) {
-		_ = app.ToggleBallMode()
+	fileMenu.AddText("切换置顶", nil, func(_ *menu.CallbackData) {
+		_, _ = app.ToggleAlwaysOnTop()
 	})
 	fileMenu.AddSeparator()
 	fileMenu.AddText("横铺 800×600", nil, func(_ *menu.CallbackData) {
@@ -54,10 +54,10 @@ func main() {
 		Title:             "OpenKnowledge",
 		Width:             800,
 		Height:            600,
-		MinWidth:          48,
-		MinHeight:         48,
-		Frameless:         true, // custom chrome + true floating ball
-		DisableResize:     true, // layout/ball size set in code; resize edges steal ball drag
+		MinWidth:          360,
+		MinHeight:         400,
+		Frameless:         true, // custom chrome
+		DisableResize:     false, // allow free border resize
 		HideWindowOnClose: true,
 		Menu:              appMenu,
 		AssetServer: &assetserver.Options{
@@ -72,7 +72,7 @@ func main() {
 		Windows: &windows.Options{
 			WebviewIsTransparent:              true,
 			WindowIsTranslucent:               true,
-			DisableFramelessWindowDecorations: true, // no aero shadow / rounded chrome fighting the ball
+			DisableFramelessWindowDecorations: true, // no aero shadow fighting the float tile
 		},
 	})
 	if err != nil {

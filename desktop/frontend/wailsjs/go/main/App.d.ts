@@ -8,6 +8,8 @@ export function ApplyAppearance():Promise<void>;
 
 export function ApplyLayoutMode(arg1:string):Promise<void>;
 
+export function CreateNewTitle(arg1:string,arg2:string):Promise<main.saveResult>;
+
 export function CreateOrMark(arg1:string,arg2:string,arg3:string,arg4:number):Promise<main.saveResult>;
 
 export function EnterBallMode():Promise<void>;
@@ -22,11 +24,15 @@ export function GetConfig():Promise<config.Config>;
 
 export function GetDocument(arg1:string):Promise<main.docView>;
 
+export function GetDocumentByTitle(arg1:string):Promise<main.docView>;
+
 export function GetLayoutMode():Promise<string>;
 
 export function HideWindow():Promise<void>;
 
 export function ImportContent(arg1:string,arg2:string,arg3:string,arg4:boolean):Promise<main.saveResult>;
+
+export function IsAlwaysOnTop():Promise<boolean>;
 
 export function IsBallMode():Promise<boolean>;
 
@@ -36,13 +42,17 @@ export function SaveClipboard():Promise<main.saveResult>;
 
 export function SaveConfig(arg1:config.Config):Promise<void>;
 
-export function SearchDocuments(arg1:string):Promise<Array<main.searchHit>>;
+export function SearchDocuments(arg1:string,arg2:string):Promise<Array<main.searchHit>>;
+
+export function SetAlwaysOnTop(arg1:boolean):Promise<void>;
 
 export function ShowMainWindow():Promise<void>;
 
 export function ShowQuickSearch():Promise<void>;
 
 export function TestConnection():Promise<string>;
+
+export function ToggleAlwaysOnTop():Promise<boolean>;
 
 export function ToggleBallMode():Promise<void>;
 

@@ -146,7 +146,13 @@ X-API-Key: <api_key>
 | Backup | POST | `/api/v1/backup/verify` | 是 | 1+ |
 | Settings | GET/PUT | `/api/v1/settings` | 是 | 1+ |
 
-> Key 的 **create / list / revoke / rotate** 以 **服务端 CLI** 为主（规范要求）；HTTP 可提供只读设备列表与「撤销本设备/指定设备」。是否允许 HTTP 创建 Key：**默认不允许**（降低局域网误暴露风险），待确认。
+> Key 管理：CLI 与 HTTP 均可。Web「Key 管理」页调用下列接口；明文 Key **仅创建响应返回一次**，库内只存哈希。
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/v1/keys` | 列表（前缀/设备/状态，无明文） |
+| POST | `/api/v1/keys` | 创建：`{ "name", "platform" }` → 返回 `api_key` 明文一次 |
+| POST | `/api/v1/keys/{id}/revoke` | 撤销（亦支持 `DELETE`） |
 
 ---
 
@@ -270,6 +276,7 @@ POST /api/v1/relations
 ```json
 {
   "query": "docker wayland",
+  "scope": "title",
   "tag_ids": ["..."],
   "tag_match": "all",
   "types": ["markdown", "mixed"],
@@ -283,10 +290,11 @@ POST /api/v1/relations
 }
 ```
 
+`scope`：`title`（仅标题/唯一 ID：精确匹配优先，其次子串与文档 id）| `hybrid`（本地字符 bigram 向量，无外网模型）| `full`（FTS5 + 标题回退，默认）。  
 `tag_match`：`all`（同时具备）| `any`。  
 `sort`：`relevance` | `updated_at` | `created_at`。
 
-预留：`GET /api/v1/search/semantic` → V1 返回 `NOT_IMPLEMENTED` 或不注册路由。
+预留：`GET /api/v1/search/semantic` → 云端语义模型；V1 用 `scope=hybrid` 做本地向量近似。
 
 ### 3.9 Collections & Exports
 

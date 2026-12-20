@@ -61,13 +61,24 @@ function getSelection() {
   return { start: el.selectionStart, end: el.selectionEnd, value: raw.value }
 }
 
-function applyEdit(next: string, cursor?: number) {
+function applyEdit(next: string, cursor?: number, selEnd?: number) {
+  const el0 = ta.value
+  // Keep scroll so toolbar edits on a mid-document selection don't jump to bottom.
+  const scrollTop = el0?.scrollTop ?? 0
   raw.value = next
   nextTick(() => {
     const el = ta.value
-    if (!el || cursor == null) return
+    if (!el) return
     el.focus()
-    el.setSelectionRange(cursor, cursor)
+    if (cursor != null) {
+      const end = selEnd != null ? selEnd : cursor
+      el.setSelectionRange(cursor, end)
+    }
+    el.scrollTop = scrollTop
+    // Some browsers re-scroll after setSelectionRange; restore again next frame.
+    requestAnimationFrame(() => {
+      el.scrollTop = scrollTop
+    })
   })
 }
 

@@ -9,6 +9,8 @@ export namespace config {
 	    glass_blur: boolean;
 	    opacity: number;
 	    reverse_append: boolean;
+	    ui_theme: string;
+	    always_on_top: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Config(source);
@@ -24,6 +26,8 @@ export namespace config {
 	        this.glass_blur = source["glass_blur"];
 	        this.opacity = source["opacity"];
 	        this.reverse_append = source["reverse_append"];
+	        this.ui_theme = source["ui_theme"];
+	        this.always_on_top = source["always_on_top"];
 	    }
 	}
 

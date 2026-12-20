@@ -18,6 +18,7 @@ const router = createRouter({
         { path: 'export', name: 'export', component: () => import('@/views/ExportView.vue') },
         { path: 'calendar', name: 'calendar', component: () => import('@/views/CalendarView.vue') },
         { path: 'admin/marks', name: 'admin-marks', component: () => import('@/views/AdminMarksView.vue') },
+        { path: 'admin/keys', name: 'admin-keys', component: () => import('@/views/AdminKeysView.vue') },
       ],
     },
   ],

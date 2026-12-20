@@ -1,3 +1,6 @@
+# Local build (default) or pull published image from GHCR, e.g.:
+#   image: ghcr.io/jjq1019351137/openknowledge:v1.0.2
+#   # and comment out the build: block
 services:
   openknowledge:
     build:

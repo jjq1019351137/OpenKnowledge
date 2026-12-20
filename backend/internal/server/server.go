@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/openknowledge/openknowledge/internal/activity"
@@ -75,6 +76,11 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /api/v1/devices/{id}", auth(http.HandlerFunc(s.handleGetDevice)))
 	s.mux.Handle("PATCH /api/v1/devices/{id}", auth(http.HandlerFunc(s.handlePatchDevice)))
 	s.mux.Handle("POST /api/v1/devices/{id}/revoke", auth(http.HandlerFunc(s.handleRevokeDevice)))
+	// Key admin (owner requested Web manage): create returns plaintext once; revoke deletes access.
+	s.mux.Handle("GET /api/v1/keys", auth(http.HandlerFunc(s.handleListKeys)))
+	s.mux.Handle("POST /api/v1/keys", auth(http.HandlerFunc(s.handleCreateKey)))
+	s.mux.Handle("POST /api/v1/keys/{id}/revoke", auth(http.HandlerFunc(s.handleRevokeKey)))
+	s.mux.Handle("DELETE /api/v1/keys/{id}", auth(http.HandlerFunc(s.handleRevokeKey)))
 
 	s.mux.Handle("GET /api/v1/documents", auth(http.HandlerFunc(s.handleListDocuments)))
 	s.mux.Handle("POST /api/v1/documents", auth(http.HandlerFunc(s.handleCreateDocument)))
@@ -239,6 +245,71 @@ func (s *Server) handleRevokeDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to revoke device")
+		return
+	}
+	writeJSON(w, r, http.StatusOK, map[string]any{"revoked": true, "id": id})
+}
+
+func (s *Server) handleListKeys(w http.ResponseWriter, r *http.Request) {
+	items, err := s.devices.ListKeysDetailed(r.Context())
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list keys")
+		return
+	}
+	if items == nil {
+		items = []device.KeyListItem{}
+	}
+	writeJSON(w, r, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Device   string `json:"device"`
+		Name     string `json:"name"`
+		Platform string `json:"platform"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Invalid JSON")
+		return
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		name = strings.TrimSpace(body.Device)
+	}
+	if name == "" {
+		name = "web-device"
+	}
+	platform := strings.TrimSpace(body.Platform)
+	if platform == "" {
+		platform = "web"
+	}
+	res, err := s.devices.Create(r.Context(), name, platform)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create key")
+		return
+	}
+	// Plaintext shown once; never stored or logged in full.
+	writeJSON(w, r, http.StatusCreated, map[string]any{
+		"device":  res.Device,
+		"key":     res.Key,
+		"api_key": res.Plaintext,
+		"message": "请立即保存 api_key，服务端不会再次显示明文",
+	})
+}
+
+func (s *Server) handleRevokeKey(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	err := s.devices.RevokeKey(r.Context(), id)
+	if err == device.ErrNotFound {
+		writeError(w, r, http.StatusNotFound, "NOT_FOUND", "Key not found")
+		return
+	}
+	if err == device.ErrAlreadyRevoked {
+		writeError(w, r, http.StatusConflict, "CONFLICT", "Key already revoked")
+		return
+	}
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to revoke key")
 		return
 	}
 	writeJSON(w, r, http.StatusOK, map[string]any{"revoked": true, "id": id})
