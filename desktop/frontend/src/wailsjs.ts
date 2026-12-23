@@ -69,10 +69,12 @@ declare global {
           SaveClipboard(): Promise<SaveResult>
           CreateOrMark(title: string, content: string, markTarget: string, markLevel: number): Promise<SaveResult>
           CreateNewTitle(title: string, content: string): Promise<SaveResult>
+          DeleteDocumentByTitle(title: string): Promise<SaveResult>
           ImportContent(title: string, content: string, kind: string, reverse: boolean): Promise<SaveResult>
           SearchDocuments(query: string, scope: string): Promise<SearchHit[]>
           GetDocument(id: string): Promise<DocView>
           GetDocumentByTitle(title: string): Promise<DocView>
+          ListRecentTitles(limit: number): Promise<string[]>
           TestConnection(): Promise<string>
         }
       }
@@ -113,11 +115,13 @@ export const Desktop = {
   CreateOrMark: (title: string, content: string, markTarget: string, markLevel: number) =>
     app().CreateOrMark(title, content, markTarget, markLevel),
   CreateNewTitle: (title: string, content: string) => app().CreateNewTitle(title, content),
+  DeleteDocumentByTitle: (title: string) => app().DeleteDocumentByTitle(title),
   ImportContent: (title: string, content: string, kind: string, reverse: boolean) =>
     app().ImportContent(title, content, kind, reverse),
   SearchDocuments: (query: string, scope = 'title') => app().SearchDocuments(query, scope),
   GetDocument: (id: string) => app().GetDocument(id),
   GetDocumentByTitle: (title: string) => app().GetDocumentByTitle(title),
+  ListRecentTitles: (limit = 15) => app().ListRecentTitles(limit),
   TestConnection: () => app().TestConnection(),
 }
 

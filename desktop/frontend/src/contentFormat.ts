@@ -29,34 +29,146 @@ export function wrapCodeBlock(code: string, lang = ''): string {
   return `\n\`\`\`${lang}\n${code.replace(/\n$/, '')}\n\`\`\`\n`
 }
 
-/** Heuristic: treat pasted/appended block as code when patterns look programmatic. */
+/** Wrap a selected paragraph as a fenced code block (manual override). */
+export function markTextAsCode(selected: string, lang = ''): string {
+  let body = (selected || '').replace(/\r\n/g, '\n')
+  body = body.replace(/^\n+|\n+$/g, '')
+  // Already a single fence — keep body inside
+  const m = body.match(/^```[^\n]*\n([\s\S]*?)\n```$/)
+  if (m) body = m[1]
+  const fence = lang ? '```' + lang : '```'
+  return `${fence}\n${body}\n\`\`\``
+}
+
+/** Strip outer fences from a selection (manual unmark). */
+export function unmarkTextCode(selected: string): string {
+  let body = (selected || '').replace(/\r\n/g, '\n').replace(/^\n+|\n+$/g, '')
+  const m = body.match(/^```[^\n]*\n([\s\S]*?)\n```$/)
+  if (m) return m[1]
+  // Partial / multi: strip fence lines only at edges
+  const lines = body.split('\n')
+  if (lines[0]?.startsWith('```')) lines.shift()
+  if (lines.length && lines[lines.length - 1].trim() === '```') lines.pop()
+  return lines.join('\n')
+}
+
+/** Token / JWT / PAT / long opaque key — fence for one-click copy. */
+function looksLikeSecretLine(l: string): boolean {
+  const s = (l || '').trim()
+  if (s.length < 20) return false
+  const low = s.toLowerCase()
+  if (
+    /^(dckr_pat_|ghp_|gho_|github_pat_|sk-|rk-|ak-|eyj|bearer |basic |token=|api_key=|apikey=|at_|uid_|xox|whsec_|shpat_)/i.test(
+      s,
+    )
+  )
+    return true
+  if (s.startsWith('eyJ') && (s.match(/\./g) || []).length >= 2 && s.length > 40) return true
+  const han = (s.match(/[\u4e00-\u9fff]/g) || []).length
+  if (han === 0 && s.length >= 32) {
+    if ((s.match(/=/g) || []).length >= 2 || (s.match(/;/g) || []).length >= 2) return true
+    const alnum = (s.match(/[a-zA-Z0-9_-]/g) || []).length
+    if (alnum >= (s.length * 9) / 10 && s.length >= 24) return true
+  }
+  return false
+}
+
+/** Line score aligned with desktop/internal/contentdetect (prose <0, code >0). */
+function lineScore(raw: string): number {
+  if (!raw.trim()) return 0
+  let indent = 0
+  for (const ch of raw) {
+    if (ch === ' ') indent++
+    else if (ch === '\t') indent += 4
+    else break
+  }
+  const l = raw.trim()
+  const prose =
+    /^(步骤|首先|然后|接着|最后|注意|说明|例如|如下|下面|你可以|我们可以|这里|此时|如果|建议|总结|Step |First,|Then,|Next,|Finally,|Note:|Here is|Here's|You can|We can|For example)/i
+  if (prose.test(l)) return -3
+  const han = (l.match(/[\u4e00-\u9fff]/g) || []).length
+  const punct = (l.match(/[。！？；，、]/g) || []).length
+  if ((han >= 8 || (punct >= 1 && han >= 3)) && indent < 2) return -2
+  if (/^\d+[.、)]\s/.test(l) && han > 0) return -2
+  if (looksLikeSecretLine(l)) return 3
+
+  let score = 0
+  if (indent >= 4) score += 2
+  else if (indent >= 2) score++
+  if (/^#!\//.test(l) || /^(\$ |% |PS )/.test(l) || /^C:\\/.test(l) || /^> /.test(l)) score += 2
+  if (
+    /^(func |def |class |import |from |package |using |#include|public |private |const |let |var |fn |type |interface |export |async |return |SELECT |INSERT |UPDATE |DELETE |CREATE |ALTER )/i.test(
+      l,
+    )
+  )
+    score += 2
+  if (/^(\/\/|\/\*|\* |-- )/.test(l)) score++
+  if (/[{}\[\];]/.test(l) || /[{;\\]$/.test(l) || /=>/.test(l) || /::/.test(l)) score++
+  if (
+    /^(sudo |npm |yarn |pip |docker |docker-compose |git |curl |wget |kubectl |go |cargo |chmod |chown |mkdir |rm |cp |mv |ssh |scp )/.test(
+      l,
+    )
+  )
+    score += 3
+  if (
+    /^(-v |-p |-e |--name |--restart |--network |-d |image:|container_name:|network_mode:|ports:|volumes:|services:|restart:|name:)/i.test(
+      l,
+    )
+  )
+    score += 3
+  if (/^https?:\/\//i.test(l)) score += 2
+  if (l.startsWith('/') && han === 0 && (l.includes('/vol') || l.includes('/Docker/') || (l.match(/\//g) || []).length >= 2))
+    score += 2
+  if (l.includes('/') && l.includes(':') && !/\s/.test(l) && han === 0) score += 2
+  if (l.startsWith('^') || l.includes('\\1') || /^S0\dE\\/.test(l)) score += 2
+  if (l.trimEnd().endsWith('\\')) score += 2
+  return score
+}
+
+/** Heuristic: whole blob looks like code-only paste. */
 export function looksLikeCode(text: string): boolean {
   const t = (text || '').trim()
   if (!t) return false
-  if (t.startsWith('```') || /```[\s\S]*```/.test(t)) return true
+  if (t.includes('```')) return true
   const lines = t.split('\n')
   let hits = 0
   let nonEmpty = 0
   for (const raw of lines) {
-    const l = raw.trim()
-    if (!l) continue
+    if (!raw.trim()) continue
     nonEmpty++
-    if (
-      /^(func |def |class |import |package |using |#include|public |private |const |let |var |fn |type |interface )/.test(l)
-    ) {
-      hits += 2
-      continue
-    }
-    if (/[{}\[\];]/.test(l) || /[{;]$/.test(l) || /=>/.test(l)) hits++
-    else if (/^(\/\/|\/\*|\* |# )/.test(l)) hits++
+    const sc = lineScore(raw)
+    if (sc > 0) hits += sc
   }
   if (!nonEmpty) return false
-  return hits >= 2 || hits / nonEmpty >= 0.35
+  return hits >= 3 || hits / nonEmpty >= 0.4
 }
 
-export function resolveContentKind(text: string, kind: 'auto' | 'text' | 'code'): 'text' | 'code' {
-  if (kind === 'text' || kind === 'code') return kind
-  return looksLikeCode(text) ? 'code' : 'text'
+/** Pass-through for ImportContent — Go does island fencing on auto. */
+export function resolveContentKind(
+  _text: string,
+  kind: 'auto' | 'text' | 'code',
+): 'auto' | 'text' | 'code' {
+  return kind || 'auto'
+}
+
+/** Preview label after auto-detect (UI status only). */
+export function detectImportLabel(text: string, kind: 'auto' | 'text' | 'code'): string {
+  if (kind === 'code') return '·强制代码'
+  if (kind === 'text') return '·强制文本'
+  const t = (text || '').trim()
+  if (!t) return ''
+  if (t.includes('```')) return '·混排(已有围栏)'
+  if (looksLikeCode(t)) return '·识别为代码'
+  // cheap mixed check
+  let prose = 0
+  let code = 0
+  for (const ln of t.split('\n')) {
+    const s = lineScore(ln)
+    if (s < 0) prose++
+    if (s > 0) code++
+  }
+  if (prose && code) return '·识别为混排(代码可复制)'
+  return '·识别为文本'
 }
 
 type Segment = { divider?: { style: DividerStyle; ts?: string }; body: string }

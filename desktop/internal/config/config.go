@@ -16,7 +16,7 @@ type Config struct {
 	Opacity       int    `json:"opacity"`         // 30–100
 	ReverseAppend bool   `json:"reverse_append"`  // 导入/追加倒序（新内容在上）
 	UITheme       string `json:"ui_theme"`        // system|white|black|orange|pink
-	AlwaysOnTop   bool   `json:"always_on_top"`   // 窗口置顶
+	AlwaysOnTop bool `json:"always_on_top"` // 窗口置顶
 }
 
 func Default() Config {

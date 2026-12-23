@@ -74,6 +74,7 @@ func parseCreateBody(r *http.Request) (document.CreateInput, error) {
 		TitleMark            int      `json:"title_mark"`
 		ContentMark          int      `json:"content_mark"`
 		TagIDs               []string `json:"tag_ids"`
+		ContentKind          string   `json:"content_kind"` // auto|text|code
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		return document.CreateInput{}, err
@@ -81,13 +82,16 @@ func parseCreateBody(r *http.Request) (document.CreateInput, error) {
 	if body.Type == "" {
 		body.Type = "markdown"
 	}
+	if body.ContentKind == "" {
+		body.ContentKind = "auto"
+	}
 	return document.CreateInput{
 		Title: body.Title, Type: body.Type, RawContent: body.RawContent,
 		NormalizedContent: body.NormalizedContent, Summary: body.Summary,
 		SourcePlatform: body.SourcePlatform, SourceConversationID: body.SourceConversationID,
 		SourceURL: body.SourceURL, SourceTime: body.SourceTime,
 		IsFavorite: body.IsFavorite, TitleMark: body.TitleMark, ContentMark: body.ContentMark,
-		TagIDs: body.TagIDs,
+		TagIDs: body.TagIDs, ContentKind: body.ContentKind,
 	}, nil
 }
 

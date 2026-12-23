@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/openknowledge/openknowledge/desktop/internal/config"
+	"github.com/openknowledge/openknowledge/desktop/internal/contentdetect"
 	"github.com/openknowledge/openknowledge/desktop/internal/platform"
 	"github.com/openknowledge/openknowledge/desktop/internal/tray"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -556,6 +557,43 @@ func (a *App) CreateNewTitle(title, content string) (saveResult, error) {
 	return saveResult{OK: true, DocumentID: env.Data.ID, Message: "已新建标题", Created: true}, nil
 }
 
+// DeleteDocumentByTitle removes the document with the given unique title.
+func (a *App) DeleteDocumentByTitle(title string) (saveResult, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return saveResult{OK: false, Message: "标题不能为空"}, nil
+	}
+	doc, err := a.GetDocumentByTitle(title)
+	if err != nil {
+		return saveResult{OK: false, Message: err.Error()}, err
+	}
+	if strings.TrimSpace(doc.ID) == "" {
+		return saveResult{OK: false, Message: "未找到标题：" + title}, nil
+	}
+	if strings.TrimSpace(a.cfg.APIKey) == "" {
+		return saveResult{OK: false, Message: "未配置 API Key"}, fmt.Errorf("未配置 API Key")
+	}
+	base := strings.TrimRight(a.cfg.ServerURL, "/")
+	req, err := http.NewRequest(http.MethodDelete, base+"/api/v1/documents/"+url.PathEscape(doc.ID), nil)
+	if err != nil {
+		return saveResult{OK: false, Message: err.Error()}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+a.cfg.APIKey)
+	resp, err := a.client.Do(req)
+	if err != nil {
+		return saveResult{OK: false, Message: err.Error()}, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode == http.StatusNotFound {
+		return saveResult{OK: false, Message: "文档不存在或已删除"}, nil
+	}
+	if resp.StatusCode >= 300 {
+		return saveResult{OK: false, Message: fmt.Sprintf("API %d: %s", resp.StatusCode, string(raw))}, fmt.Errorf("API %d", resp.StatusCode)
+	}
+	return saveResult{OK: true, DocumentID: doc.ID, Message: "已删除：" + title}, nil
+}
+
 func (a *App) UpsertDocument(title, content string, titleMark, contentMark int) (saveResult, error) {
 	return a.UpsertDocumentTyped(title, content, "mixed", titleMark, contentMark)
 }
@@ -704,9 +742,10 @@ func (a *App) GetDocument(id string) (docView, error) {
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return docView{}, err
 	}
-	content := env.Data.NormalizedContent
+	// Prefer raw so edit/reload keeps exact spacing (no norm-side rewrite).
+	content := env.Data.RawContent
 	if content == "" {
-		content = env.Data.RawContent
+		content = env.Data.NormalizedContent
 	}
 	return docView{
 		ID:      env.Data.ID,
@@ -808,9 +847,10 @@ func (a *App) GetDocumentByTitle(title string) (docView, error) {
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return docView{}, err
 	}
-	content := env.Data.NormalizedContent
+	// Prefer raw so edit/reload keeps exact spacing.
+	content := env.Data.RawContent
 	if content == "" {
-		content = env.Data.RawContent
+		content = env.Data.NormalizedContent
 	}
 	t := env.Data.Title
 	if t == "" {
@@ -835,49 +875,8 @@ func (a *App) getDocumentByTitle(title string) (content string, docType string, 
 	return doc.Content, doc.Type, nil
 }
 
-// looksLikeCode: heuristic auto-detect for import/append (no ML).
-func looksLikeCode(s string) bool {
-	t := strings.TrimSpace(s)
-	if t == "" {
-		return false
-	}
-	if strings.HasPrefix(t, "```") || strings.Contains(t, "```") {
-		return true
-	}
-	lines := strings.Split(t, "\n")
-	codeHits := 0
-	for _, ln := range lines {
-		l := strings.TrimSpace(ln)
-		if l == "" {
-			continue
-		}
-		switch {
-		case strings.HasPrefix(l, "func ") || strings.HasPrefix(l, "def ") || strings.HasPrefix(l, "class ") ||
-			strings.HasPrefix(l, "import ") || strings.HasPrefix(l, "package ") || strings.HasPrefix(l, "using ") ||
-			strings.HasPrefix(l, "#include") || strings.HasPrefix(l, "public ") || strings.HasPrefix(l, "private ") ||
-			strings.HasPrefix(l, "const ") || strings.HasPrefix(l, "let ") || strings.HasPrefix(l, "var ") ||
-			strings.HasPrefix(l, "fn ") || strings.HasPrefix(l, "type ") || strings.HasPrefix(l, "interface "):
-			codeHits += 2
-		case strings.ContainsAny(l, "{}[];") || strings.HasSuffix(l, "{") || strings.HasSuffix(l, ";") ||
-			strings.HasSuffix(l, "=>") || (strings.Contains(l, "://") && strings.Contains(l, "=")):
-			codeHits++
-		case strings.HasPrefix(l, "//") || strings.HasPrefix(l, "/*") || strings.HasPrefix(l, "* ") || strings.HasPrefix(l, "# "):
-			codeHits++
-		}
-	}
-	nonEmpty := 0
-	for _, ln := range lines {
-		if strings.TrimSpace(ln) != "" {
-			nonEmpty++
-		}
-	}
-	if nonEmpty == 0 {
-		return false
-	}
-	return codeHits >= 2 || float64(codeHits)/float64(nonEmpty) >= 0.35
-}
-
 // ImportContent kind=text|code|auto；reverse=true 时新内容置顶并用分割线隔开。
+// auto：识别 GPT 混排（说明文字 + 命令/代码），只给代码段加围栏，阅读页可一键复制。
 func (a *App) ImportContent(title, content, kind string, reverse bool) (saveResult, error) {
 	title = strings.TrimSpace(title)
 	content = strings.TrimSpace(content)
@@ -887,21 +886,9 @@ func (a *App) ImportContent(title, content, kind string, reverse bool) (saveResu
 	if content == "" {
 		return saveResult{OK: false, Message: "内容不能为空"}, nil
 	}
-	kind = strings.ToLower(strings.TrimSpace(kind))
-	if kind == "auto" || kind == "" {
-		if looksLikeCode(content) {
-			kind = "code"
-		} else {
-			kind = "text"
-		}
-	}
-	// kind=code → wrap markdown fences so Win/Web 阅读页均显示代码框。
-	block := content
-	if kind == "code" {
-		if !strings.HasPrefix(strings.TrimSpace(block), "```") {
-			block = "```\n" + strings.TrimRight(block, "\n") + "\n```"
-		}
-	}
+	norm := contentdetect.Normalize(content, kind)
+	block := norm.Text
+	kind = norm.Kind
 	existing, existingType, err := a.getDocumentByTitle(title)
 	if err != nil {
 		return saveResult{OK: false, Message: err.Error()}, err
@@ -914,6 +901,8 @@ func (a *App) ImportContent(title, content, kind string, reverse bool) (saveResu
 			docType = "mixed"
 		}
 	} else if kind == "code" && (docType == "plain_text" || docType == "text") {
+		docType = "mixed"
+	} else if kind == "text" && docType == "code" && strings.Contains(block, "```") {
 		docType = "mixed"
 	}
 	// Local wall-clock so formatTs matches user expectation (not UTC Z).
@@ -928,4 +917,58 @@ func (a *App) ImportContent(title, content, kind string, reverse bool) (saveResu
 		}
 	}
 	return a.UpsertDocumentTyped(title, merged, docType, 0, 0)
+}
+
+// ListRecentTitles returns up to limit document titles ordered by updated_at desc.
+func (a *App) ListRecentTitles(limit int) ([]string, error) {
+	if limit < 1 {
+		limit = 15
+	}
+	if limit > 30 {
+		limit = 30
+	}
+	if strings.TrimSpace(a.cfg.APIKey) == "" {
+		return nil, fmt.Errorf("未配置 API Key")
+	}
+	base := strings.TrimRight(a.cfg.ServerURL, "/")
+	u := fmt.Sprintf("%s/api/v1/documents?page=1&page_size=%d&sort=updated_at&order=desc", base, limit)
+	req, err := http.NewRequest(http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+a.cfg.APIKey)
+	resp, err := a.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("API %d: %s", resp.StatusCode, string(raw))
+	}
+	var env struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Items []struct {
+				Title string `json:"title"`
+			} `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(env.Data.Items))
+	seen := map[string]struct{}{}
+	for _, it := range env.Data.Items {
+		t := strings.TrimSpace(it.Title)
+		if t == "" {
+			continue
+		}
+		if _, ok := seen[t]; ok {
+			continue
+		}
+		seen[t] = struct{}{}
+		out = append(out, t)
+	}
+	return out, nil
 }

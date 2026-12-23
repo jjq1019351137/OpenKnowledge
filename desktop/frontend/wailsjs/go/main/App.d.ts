@@ -12,6 +12,8 @@ export function CreateNewTitle(arg1:string,arg2:string):Promise<main.saveResult>
 
 export function CreateOrMark(arg1:string,arg2:string,arg3:string,arg4:number):Promise<main.saveResult>;
 
+export function DeleteDocumentByTitle(arg1:string):Promise<main.saveResult>;
+
 export function EnterBallMode():Promise<void>;
 
 export function ExitBallMode():Promise<void>;
@@ -35,6 +37,8 @@ export function ImportContent(arg1:string,arg2:string,arg3:string,arg4:boolean):
 export function IsAlwaysOnTop():Promise<boolean>;
 
 export function IsBallMode():Promise<boolean>;
+
+export function ListRecentTitles(arg1:number):Promise<Array<string>>;
 
 export function ReadClipboard():Promise<string>;
 

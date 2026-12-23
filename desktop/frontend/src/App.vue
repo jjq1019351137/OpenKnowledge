@@ -1,6 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { renderViewHtml, resolveContentKind, wrapCodeBlock } from './contentFormat'
+import {
+  detectImportLabel,
+  makeDivider,
+  markTextAsCode,
+  renderViewHtml,
+  resolveContentKind,
+  unmarkTextCode,
+  wrapCodeBlock,
+  type DividerStyle,
+} from './contentFormat'
 import { Desktop, type Caps, type Cfg, type DocView, type SearchHit } from './wailsjs'
 
 const caps = ref<Caps | null>(null)
@@ -39,10 +48,74 @@ const viewHighlight = computed(
 )
 const title = ref('')
 const content = ref('')
+const contentEl = ref<HTMLTextAreaElement | null>(null)
+const editDirty = ref(false)
 const importKind = ref<'auto' | 'text' | 'code'>('auto')
 const markTarget = ref<'title' | 'content' | 'both'>('title')
+const dividerStyle = ref<DividerStyle>('solid')
+const dividerWithTs = ref(true)
+const showDividerMenu = ref(false)
 const alwaysOnTop = ref(false)
 const layout = ref<'landscape' | 'portrait'>('landscape')
+
+const DIVIDER_OPTS: { id: DividerStyle; label: string }[] = [
+  { id: 'solid', label: '实线' },
+  { id: 'dashed', label: '虚线' },
+  { id: 'double', label: '双线' },
+  { id: 'dotted', label: '点线' },
+  { id: 'wave', label: '波浪' },
+]
+
+watch([title, content], () => {
+  editDirty.value = true
+})
+
+/**
+ * Replace selection (or insert at caret). Keeps scroll + caret near the edit
+ * (does not jump to document end — Vue v-model rewrite otherwise does).
+ * caret: 'keep' = stay at selStart; 'after' = after inserted text.
+ */
+function applyContentRange(
+  next: string,
+  selStart: number,
+  selEnd: number,
+  caret: 'keep' | 'after' = 'keep',
+) {
+  const el = contentEl.value
+  if (!el) {
+    content.value = content.value.slice(0, selStart) + next + content.value.slice(selEnd)
+    return
+  }
+  const scrollTop = el.scrollTop
+  const scrollLeft = el.scrollLeft
+  const merged = content.value.slice(0, selStart) + next + content.value.slice(selEnd)
+  const pos =
+    caret === 'after'
+      ? Math.min(selStart + next.length, merged.length)
+      : Math.min(selStart, merged.length)
+
+  // Write DOM first so Vue's subsequent sync does not leave caret at EOF.
+  el.value = merged
+  content.value = merged
+
+  const restore = () => {
+    if (!contentEl.value) return
+    const t = contentEl.value
+    t.focus()
+    try {
+      t.setSelectionRange(pos, pos)
+    } catch {
+      /* ignore */
+    }
+    t.scrollTop = scrollTop
+    t.scrollLeft = scrollLeft
+  }
+  restore()
+  nextTick(() => {
+    restore()
+    requestAnimationFrame(restore)
+  })
+}
 
 const portrait = computed(() => layout.value === 'portrait')
 const resolvedTheme = computed(() => {
@@ -129,6 +202,7 @@ onMounted(async () => {
     layout.value = c.layout_mode === 'portrait' ? 'portrait' : 'landscape'
     alwaysOnTop.value = Boolean(cfg.always_on_top)
     await Desktop.ApplyAppearance()
+    await loadRecentTitles()
   } catch (e: any) {
     status.value = e?.message || String(e)
   }
@@ -263,12 +337,44 @@ async function togglePin() {
   }
 }
 
-async function doNew() {
-  const res = await Desktop.CreateOrMark(title.value, content.value, markTarget.value, 0)
-  status.value = res.message
+/** 记事本「新建」：标题与内容均为空白，不立刻写库。 */
+function newBlankDoc() {
+  if (editDirty.value && (title.value.trim() || content.value.trim())) {
+    const ok = window.confirm('当前有未保存修改，确定新建空白文档？')
+    if (!ok) return
+  }
+  title.value = ''
+  content.value = ''
+  page.value = 'home'
+  showTitleMenu.value = false
+  nextTick(() => {
+    editDirty.value = false
+    contentEl.value?.focus()
+  })
+  status.value = '新建空白文档 — 填写标题后保存，或从▼选已有标题打开'
 }
 
-async function doCreateTitle() {
+/** 覆盖保存（改）：无标题时等同另存，需先填标题。 */
+async function doSave() {
+  const t = title.value.trim()
+  if (!t) {
+    status.value = '请先填写标题，或从▼选择已有标题后再保存'
+    return
+  }
+  try {
+    const res = await Desktop.CreateOrMark(t, content.value, markTarget.value, 0)
+    status.value = res.message
+    if (res.ok) {
+      editDirty.value = false
+      void loadRecentTitles()
+    }
+  } catch (e: any) {
+    status.value = e?.message || String(e)
+  }
+}
+
+/** 仅创建空标题（增）：内容可空，标题必须唯一。 */
+async function doCreateTitleOnly() {
   const t = title.value.trim()
   if (!t) {
     status.value = '请输入新标题（唯一 ID）'
@@ -278,24 +384,131 @@ async function doCreateTitle() {
     const res = await Desktop.CreateNewTitle(t, content.value)
     status.value = res.message
     if (res.ok) {
-      // 新建成功后清空内容区，便于继续往该标题写；标题保留
-      content.value = ''
+      editDirty.value = false
+      void loadRecentTitles()
     }
   } catch (e: any) {
     status.value = e?.message || String(e)
   }
 }
 
+/** 删除所选内容（非删整篇文档）。无选区时提示。 */
+function deleteSelection() {
+  const el = contentEl.value
+  if (!el) return
+  const a = el.selectionStart
+  const b = el.selectionEnd
+  if (a === b) {
+    status.value = '请先选中要删除的内容'
+    return
+  }
+  applyContentRange('', a, b)
+  status.value = `已删除选区 ${b - a} 字符`
+}
+
+/** 删除整篇文档（按标题），放在次要入口。 */
+async function doDeleteDocument() {
+  const t = title.value.trim()
+  if (!t) {
+    status.value = '请先填写或选择要删除的标题'
+    return
+  }
+  if (!window.confirm(`确定删除整篇「${t}」？此操作不可恢复。`)) return
+  try {
+    const res = await Desktop.DeleteDocumentByTitle(t)
+    status.value = res.message
+    if (res.ok) {
+      title.value = ''
+      content.value = ''
+      editDirty.value = false
+      void loadRecentTitles()
+      const tab = viewTabs.value.find((x) => x.doc.title === t)
+      if (tab) closeViewTab(tab.doc.id)
+    }
+  } catch (e: any) {
+    status.value = e?.message || String(e)
+  }
+}
+
+/** 在光标（或选区）处插入分割线。 */
+function insertDividerAtCursor() {
+  const el = contentEl.value
+  if (!el) {
+    status.value = '请先点击内容区定位光标'
+    return
+  }
+  const a = el.selectionStart
+  const b = el.selectionEnd
+  const hr = makeDivider(dividerStyle.value, dividerWithTs.value)
+  // 两侧补空行，避免粘在段落中间
+  const before = content.value.slice(0, a)
+  const after = content.value.slice(b)
+  const needLead = before.length > 0 && !before.endsWith('\n\n')
+  const needTrail = after.length > 0 && !after.startsWith('\n\n')
+  let block = hr
+  if (needLead) block = (before.endsWith('\n') ? '\n' : '\n\n') + block
+  if (needTrail) block = block + (after.startsWith('\n') ? '\n' : '\n\n')
+  applyContentRange(block, a, b, 'after')
+  status.value = `已插入${DIVIDER_OPTS.find((x) => x.id === dividerStyle.value)?.label || ''}分割线` +
+    (dividerWithTs.value ? '（含时间）' : '')
+}
+
 async function doMark(level: number) {
-  const res = await Desktop.CreateOrMark(title.value, content.value, markTarget.value, level)
+  const t = title.value.trim()
+  if (!t) {
+    status.value = '请先填写标题再标记'
+    return
+  }
+  const res = await Desktop.CreateOrMark(t, content.value, markTarget.value, level)
   status.value = res.message + ` · ${level}次标记(${markTarget.value})`
+  if (res.ok) editDirty.value = false
 }
 
 async function doImport() {
+  const t = title.value.trim()
+  if (!t) {
+    status.value = '请先填写标题，或从▼选择已有标题'
+    return
+  }
   const kind = resolveContentKind(content.value, importKind.value)
-  const res = await Desktop.ImportContent(title.value, content.value, kind, cfg.reverse_append)
-  const detected = importKind.value === 'auto' ? (kind === 'code' ? '·识别为代码' : '·识别为文本') : ''
+  const res = await Desktop.ImportContent(t, content.value, kind, cfg.reverse_append)
+  const detected = detectImportLabel(content.value, importKind.value)
   status.value = res.message + (cfg.reverse_append ? '（倒序置顶）' : '（正序追加）') + detected
+  if (res.ok) {
+    editDirty.value = false
+    void loadRecentTitles()
+    // 导入后重新载入，看到围栏化结果
+    await refreshEdit()
+  }
+}
+
+/** 选区标为代码（手动补识别失败的段落）。 */
+function markSelCode() {
+  const el = contentEl.value
+  if (!el) return
+  const a = el.selectionStart
+  const b = el.selectionEnd
+  if (a === b) {
+    status.value = '请先用鼠标选中一段未识别的代码，再点「标代码」'
+    return
+  }
+  const wrapped = markTextAsCode(content.value.slice(a, b))
+  applyContentRange(wrapped, a, b)
+  status.value = '已将选区标记为代码围栏（保存后阅读页可复制）'
+}
+
+function unmarkSelCode() {
+  const el = contentEl.value
+  if (!el) return
+  const a = el.selectionStart
+  const b = el.selectionEnd
+  if (a === b) {
+    status.value = '请先选中带 ``` 的代码块，再取消围栏'
+    return
+  }
+  const plain = unmarkTextCode(content.value.slice(a, b))
+  applyContentRange(plain, a, b)
+  status.value = '已取消选区代码围栏'
 }
 
 async function saveClip() {
@@ -354,7 +567,10 @@ function goEditFromView() {
   title.value = viewDoc.value.title
   content.value = viewDoc.value.content
   page.value = 'home'
-  status.value = '已载入到编辑区，可修改后导入/保存'
+  nextTick(() => {
+    editDirty.value = false
+  })
+  status.value = '已载入到编辑区，可修改后保存/导入'
 }
 
 async function doAppendFromView() {
@@ -374,13 +590,14 @@ async function doAppendFromView() {
       kind,
       reverse,
     )
-    const detected = appendKind.value === 'auto' ? (kind === 'code' ? '·识别为代码' : '·识别为文本') : ''
+    const detected = detectImportLabel(appendText.value, appendKind.value)
     status.value = (res.message || '') + (reverse ? '（倒序置顶）' : '（正序追加）') + detected
     if (res.ok) {
       appendText.value = ''
       const doc = await Desktop.GetDocument(id)
       replaceViewTabDoc(id, doc)
       await nextTick(bindCodeCopy)
+      void loadRecentTitles()
     }
   } catch (e: any) {
     status.value = e?.message || String(e)
@@ -394,11 +611,67 @@ async function fillAppendFromClip() {
 }
 
 const refreshing = ref(false)
+const recentTitles = ref<string[]>([])
+const showTitleMenu = ref(false)
+const showViewTitleMenu = ref(false)
+
+async function loadRecentTitles() {
+  try {
+    recentTitles.value = await Desktop.ListRecentTitles(15)
+  } catch {
+    /* ignore — dropdown stays empty until connected */
+  }
+}
+
+function pickEditTitle(t: string) {
+  if (editDirty.value && (title.value.trim() || content.value.trim()) && title.value.trim() !== t) {
+    const ok = window.confirm('当前有未保存修改，确定打开其它标题？')
+    if (!ok) return
+  }
+  title.value = t
+  showTitleMenu.value = false
+  void refreshEdit().then(() => {
+    editDirty.value = false
+  })
+}
+
+async function pickViewTitle(t: string) {
+  showViewTitleMenu.value = false
+  try {
+    const doc = await Desktop.GetDocumentByTitle(t)
+    const existing = viewTabs.value.find((x) => x.doc.id === doc.id)
+    if (existing) {
+      selectViewTab(doc.id)
+      return
+    }
+    if (viewTabs.value.length >= MAX_VIEW_TABS) {
+      viewTabs.value.shift()
+      status.value = `阅读页签已满 ${MAX_VIEW_TABS} 个，已关掉最早的`
+    }
+    viewTabs.value.push({ doc, highlight: '' })
+    selectViewTab(doc.id)
+    status.value = ''
+  } catch (e: any) {
+    status.value = e?.message || String(e)
+  }
+}
+
+function onDocClick() {
+  showTitleMenu.value = false
+  showViewTitleMenu.value = false
+  showDividerMenu.value = false
+}
+
+async function openViewPage() {
+  page.value = 'view'
+  showViewTitleMenu.value = false
+  await loadRecentTitles()
+}
 
 async function refreshEdit() {
   const t = title.value.trim()
   if (!t) {
-    status.value = '请先填写标题再刷新'
+    status.value = '请先填写标题再刷新，或点「新建」空白编辑'
     return
   }
   refreshing.value = true
@@ -406,9 +679,12 @@ async function refreshEdit() {
     const doc = await Desktop.GetDocumentByTitle(t)
     title.value = doc.title || t
     content.value = doc.content || ''
-    status.value = '编辑区已从服务器刷新'
+    editDirty.value = false
+    status.value = '已打开：「' + (doc.title || t) + '」'
   } catch (e: any) {
-    status.value = e?.message || String(e)
+    // 标题不存在：保留当前正文，保存时创建（记事本「另存为新名」）
+    editDirty.value = true
+    status.value = (e?.message || String(e)) + ' — 可编辑后点「保存」创建'
   } finally {
     refreshing.value = false
   }
@@ -455,6 +731,7 @@ function quitApp() {
     class="shell"
     :class="['theme-' + resolvedTheme, { portrait, glass: cfg.glass_enabled }]"
     :style="glassStyle"
+    @click="onDocClick"
   >
     <header class="titlebar" style="--wails-draggable: drag">
       <div class="title-left" style="--wails-draggable: drag">
@@ -473,20 +750,22 @@ function quitApp() {
     </header>
 
     <nav class="menubar" style="--wails-draggable: no-drag">
+      <button type="button" class="menu-item menu-new" title="新建空白文档（记事本）" @click="newBlankDoc">新建</button>
       <button type="button" class="menu-item" :class="{ active: page === 'home' }" @click="page = 'home'">编辑</button>
       <button type="button" class="menu-item" :class="{ active: page === 'search' }" @click="page = 'search'">搜索</button>
       <button
         type="button"
         class="menu-item"
         :class="{ active: page === 'view' }"
-        :disabled="!viewTabs.length"
-        @click="page = 'view'"
+        title="阅读：可直接点历史标题打开"
+        @click="openViewPage"
       >阅读{{ viewTabs.length ? ` ${viewTabs.length}` : '' }}</button>
       <button type="button" class="menu-item" :class="{ active: page === 'settings' }" @click="page = 'settings'">设置</button>
+      <span v-if="page === 'home' && editDirty" class="menu-dirty" title="有未保存修改">●</span>
     </nav>
 
-    <div class="tabbar" style="--wails-draggable: no-drag">
-      <template v-if="page === 'view' && viewTabs.length">
+    <div v-if="page === 'view'" class="tabbar" style="--wails-draggable: no-drag">
+      <template v-if="viewTabs.length">
         <div
           v-for="t in viewTabs"
           :key="t.doc.id"
@@ -505,44 +784,84 @@ function quitApp() {
         </div>
       </template>
       <div v-else class="tab active">
-        <span class="tab-title">{{ pageLabel }}</span>
+        <span class="tab-title">阅读</span>
       </div>
     </div>
 
     <main class="main">
-      <div v-if="page === 'home'" class="panel">
-        <div class="field">
-          <label>标题</label>
-          <input v-model="title" placeholder="唯一标题（必填）" />
+      <div v-if="page === 'home'" class="panel panel-edit">
+        <div class="search-bar edit-toolbar" @click.stop>
+          <div class="title-combo edit-title-inbar">
+            <input
+              v-model="title"
+              list="ok-recent-titles"
+              :placeholder="editDirty ? '标题 * · 回车打开' : '标题 · 回车打开'"
+              @focus="loadRecentTitles"
+              @keydown.enter.prevent="refreshEdit"
+            />
+            <button
+              type="button"
+              class="btn title-drop"
+              title="最近常用标题"
+              @click="showTitleMenu = !showTitleMenu; loadRecentTitles()"
+            >▼</button>
+            <ul v-if="showTitleMenu" class="title-menu">
+              <li v-if="!recentTitles.length" class="muted empty">暂无历史标题</li>
+              <li
+                v-for="t in recentTitles"
+                :key="t"
+                :class="{ on: t === title }"
+                @click="pickEditTitle(t)"
+              >{{ t }}</li>
+            </ul>
+            <datalist id="ok-recent-titles">
+              <option v-for="t in recentTitles" :key="'dl-' + t" :value="t" />
+            </datalist>
+          </div>
+          <button type="button" class="btn" :disabled="refreshing" title="打开" @click="refreshEdit">{{ refreshing ? '…' : '打开' }}</button>
+          <button type="button" class="btn primary" title="保存" @click="doSave">保存</button>
+          <button type="button" class="btn danger-btn" title="删除所选" @click="deleteSelection">删除</button>
+          <button type="button" class="btn primary" title="导入" @click="doImport">导入</button>
+          <button type="button" class="btn" title="标代码" @click="markSelCode">标代码</button>
+          <button type="button" class="btn" title="插分割线" @click="insertDividerAtCursor">插线</button>
+          <div class="title-combo divider-combo">
+            <button type="button" class="btn" title="更多" @click="showDividerMenu = !showDividerMenu">更多▼</button>
+            <ul v-if="showDividerMenu" class="title-menu divider-menu">
+              <li @click="doCreateTitleOnly(); showDividerMenu = false">建标题</li>
+              <li @click="unmarkSelCode(); showDividerMenu = false">消围栏</li>
+              <li
+                v-for="d in DIVIDER_OPTS"
+                :key="d.id"
+                :class="{ on: dividerStyle === d.id }"
+                @click="dividerStyle = d.id"
+              >线·{{ d.label }}</li>
+              <li class="menu-sep" @click.stop>
+                <label class="radio"><input type="checkbox" v-model="dividerWithTs" /> 分割线含时间</label>
+              </li>
+              <li class="menu-sep" @click.stop>
+                <label class="radio"><input type="radio" value="auto" v-model="importKind" /> 自动</label>
+                <label class="radio"><input type="radio" value="text" v-model="importKind" /> 文本</label>
+                <label class="radio"><input type="radio" value="code" v-model="importKind" /> 代码</label>
+              </li>
+              <li class="menu-sep" @click.stop>
+                <label class="radio"><input type="checkbox" v-model="cfg.reverse_append" /> 倒序</label>
+              </li>
+              <li @click="doMark(1); showDividerMenu = false">★</li>
+              <li @click="doMark(2); showDividerMenu = false">★★</li>
+              <li @click="doMark(3); showDividerMenu = false">★★★</li>
+              <li @click="fillFromClip(); showDividerMenu = false">剪贴板填入</li>
+              <li @click="saveClip(); showDividerMenu = false">存剪贴板</li>
+              <li @click="doDeleteDocument(); showDividerMenu = false">删文档</li>
+            </ul>
+          </div>
         </div>
-        <div class="field grow">
-          <label>内容</label>
-          <textarea v-model="content" placeholder="正文或代码" />
-        </div>
-        <div class="opts">
-          <span class="opt-lab">导入</span>
-          <label class="radio"><input type="radio" value="auto" v-model="importKind" /> 自动</label>
-          <label class="radio"><input type="radio" value="text" v-model="importKind" /> 文本</label>
-          <label class="radio"><input type="radio" value="code" v-model="importKind" /> 代码</label>
-          <label class="radio"><input type="checkbox" v-model="cfg.reverse_append" /> 倒序</label>
-          <span class="opt-lab">标记</span>
-          <label class="radio"><input type="radio" value="title" v-model="markTarget" /> 标题</label>
-          <label class="radio"><input type="radio" value="content" v-model="markTarget" /> 内容</label>
-          <label class="radio"><input type="radio" value="both" v-model="markTarget" /> 两者</label>
-        </div>
-        <div class="actions">
-          <button type="button" class="btn" :disabled="refreshing" title="按标题从服务器重新载入" @click="refreshEdit">
-            {{ refreshing ? '…' : '刷新' }}
-          </button>
-          <button type="button" class="btn primary" @click="doCreateTitle">新建标题</button>
-          <button type="button" class="btn primary" @click="doImport">导入保存</button>
-          <button type="button" class="btn" @click="doNew">覆盖保存</button>
-          <button type="button" class="btn" @click="doMark(1)">标记</button>
-          <button type="button" class="btn" @click="doMark(2)">2次</button>
-          <button type="button" class="btn" @click="doMark(3)">3次</button>
-          <button type="button" class="btn" @click="fillFromClip">剪贴板填入</button>
-          <button type="button" class="btn" @click="saveClip">保存剪贴板</button>
-        </div>
+        <textarea
+          ref="contentEl"
+          v-model="content"
+          class="edit-area"
+          placeholder="粘贴内容；选中后可标代码 / 删除 / 插线"
+          spellcheck="false"
+        />
       </div>
 
       <div v-else-if="page === 'search'" class="panel">
@@ -591,9 +910,25 @@ function quitApp() {
       </div>
 
       <div v-else-if="page === 'view'" class="panel view-panel">
-        <div v-if="!viewDoc" class="muted empty">请先在搜索结果中打开一条知识。</div>
-        <template v-else>
-          <div class="view-head">
+        <div class="view-head">
+          <div class="title-combo view-title-combo" @click.stop>
+            <button
+              type="button"
+              class="btn primary"
+              title="最近常用标题（无需搜索）"
+              @click="showViewTitleMenu = !showViewTitleMenu; loadRecentTitles()"
+            >历史▼</button>
+            <ul v-if="showViewTitleMenu" class="title-menu">
+              <li v-if="!recentTitles.length" class="muted empty">暂无历史标题</li>
+              <li
+                v-for="t in recentTitles"
+                :key="'v-' + t"
+                :class="{ on: !!(viewDoc && t === viewDoc.title) }"
+                @click="pickViewTitle(t)"
+              >{{ t }}</li>
+            </ul>
+          </div>
+          <template v-if="viewDoc">
             <span class="muted">{{ viewDoc.type }}</span>
             <button type="button" class="btn" :disabled="refreshing" title="从服务器重新载入" @click="refreshView">
               {{ refreshing ? '…' : '刷新' }}
@@ -613,8 +948,16 @@ function quitApp() {
               title="旧内容在上"
               @click="viewChronological = true"
             >正序</button>
-            <button type="button" class="btn" @click="page = 'search'">返回</button>
-          </div>
+          </template>
+        </div>
+        <div v-if="!viewDoc" class="view-empty">
+          <p class="muted">点标题直接打开（无需搜索）：</p>
+          <ul class="history-list">
+            <li v-if="!recentTitles.length" class="muted empty">暂无历史，请先在编辑页保存文档</li>
+            <li v-for="t in recentTitles" :key="'he-' + t" @click="pickViewTitle(t)">{{ t }}</li>
+          </ul>
+        </div>
+        <template v-else>
           <p v-if="viewHighlight" class="hl-hint">高亮：<mark class="ok-hl">{{ viewHighlight }}</mark></p>
           <div ref="viewBodyEl" class="view-body" v-html="highlightedHtml" />
           <div class="append-box">
@@ -818,6 +1161,20 @@ html, body {
 .shell.theme-black .menu-item:hover { background: rgba(255, 255, 255, 0.08); }
 .menu-item.active { color: var(--accent); font-weight: 600; }
 .menu-item:disabled { opacity: 0.4; cursor: not-allowed; }
+.menu-item.menu-new {
+  color: var(--accent);
+  font-weight: 600;
+  margin-right: 4px;
+  border-right: 1px solid var(--bar-border);
+  border-radius: 0;
+  padding-right: 8px;
+}
+.menu-dirty {
+  margin-left: 4px;
+  color: #d97706;
+  font-size: 10px;
+  line-height: 1;
+}
 
 /* —— 页签条 —— */
 .tabbar {
@@ -899,8 +1256,52 @@ html, body {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   overflow: hidden;
+}
+.panel-edit {
+  gap: 4px;
+}
+.edit-toolbar {
+  flex-wrap: nowrap;
+  align-items: stretch;
+}
+.edit-title-inbar {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+.edit-title-inbar input {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+}
+.edit-toolbar .btn {
+  flex-shrink: 0;
+}
+.edit-toolbar .divider-combo {
+  flex-shrink: 0;
+}
+.panel-edit > .edit-area {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 1px solid var(--bar-border);
+  border-radius: 3px;
+  padding: 4px 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--fg);
+  background: var(--input-bg);
+  outline: none;
+  resize: none;
+  font-family: "Cascadia Mono", "Consolas", "Microsoft YaHei UI", monospace;
+  white-space: pre-wrap;
+  tab-size: 4;
+  overflow-wrap: break-word;
+}
+.panel-edit > .edit-area:focus {
+  border-color: var(--accent);
 }
 .field {
   display: flex;
@@ -938,10 +1339,66 @@ html, body {
   flex: 1;
   min-height: 80px;
   resize: none;
-  font-family: inherit;
-  line-height: 1.45;
+  font-family: "Cascadia Mono", "Consolas", "Microsoft YaHei UI", monospace;
+  line-height: 1.5;
+}
+.field textarea.edit-area {
+  white-space: pre-wrap;
+  tab-size: 4;
+  overflow-wrap: break-word;
 }
 .field input[type="range"] { padding: 0; height: 18px; }
+.title-combo {
+  position: relative;
+  display: flex;
+  gap: 4px;
+  align-items: stretch;
+}
+.title-combo input { flex: 1; min-width: 0; }
+.title-drop {
+  flex-shrink: 0;
+  min-width: 28px;
+  padding: 0 6px !important;
+}
+.title-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  z-index: 40;
+  margin: 2px 0 0;
+  padding: 2px 0;
+  list-style: none;
+  max-height: 220px;
+  overflow: auto;
+  background: var(--input-bg);
+  border: 1px solid var(--bar-border);
+  border-radius: 4px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+}
+.title-menu li {
+  padding: 4px 8px;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.title-menu li:hover,
+.title-menu li.on {
+  background: rgba(22, 119, 255, 0.12);
+  color: var(--accent);
+}
+.view-title-combo {
+  display: inline-flex;
+  width: auto;
+}
+.view-title-combo .title-menu {
+  left: 0;
+  right: auto;
+  min-width: 180px;
+  max-width: 280px;
+}
 .opts {
   display: flex;
   flex-wrap: wrap;
@@ -964,6 +1421,17 @@ html, body {
   flex-wrap: wrap;
   gap: 4px;
   flex-shrink: 0;
+}
+.btn.danger-btn {
+  color: #fff;
+  background: #c42b2b;
+  border-color: #a52020;
+}
+.btn.danger-btn:hover { background: #a52020; }
+.opts .btn {
+  height: 18px;
+  padding: 0 5px;
+  font-size: 10px;
 }
 .btn {
   border: 1px solid var(--bar-border);
@@ -1042,7 +1510,38 @@ html, body {
 .view-body .ok-plain {
   word-break: break-word;
   margin: 0 0 0.35em;
+  white-space: pre-wrap;
+  tab-size: 4;
 }
+.view-empty {
+  flex: 1;
+  overflow: auto;
+  padding: 8px;
+}
+.view-empty p { margin: 0 0 8px; }
+.history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.history-list li {
+  padding: 6px 8px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--bar-border);
+  cursor: pointer;
+}
+.history-list li:hover {
+  background: rgba(22, 119, 255, 0.1);
+  color: var(--accent);
+}
+.divider-combo { display: inline-flex; width: auto; }
+.divider-menu { min-width: 140px; left: 0; right: auto; }
+.divider-menu .menu-sep {
+  border-top: 1px solid var(--bar-border);
+  padding: 4px 8px;
+  cursor: default;
+}
+.divider-menu .menu-sep:hover { background: transparent; color: inherit; }
 .view-body .ok-plain code {
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 0.92em;

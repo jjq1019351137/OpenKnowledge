@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/openknowledge/openknowledge/internal/activity"
+	"github.com/openknowledge/openknowledge/internal/contentdetect"
 )
 
 var (
@@ -69,6 +70,31 @@ type CreateInput struct {
 	TitleMark            int
 	ContentMark          int
 	TagIDs               []string
+	// ContentKind: auto|text|code — auto fences docker/curl/token islands for copy buttons.
+	ContentKind string
+}
+
+// prepareContent runs auto fence detection unless ContentKind=text.
+func prepareContent(in *CreateInput) {
+	kind := strings.ToLower(strings.TrimSpace(in.ContentKind))
+	if kind == "" {
+		kind = "auto"
+	}
+	src := in.RawContent
+	if strings.TrimSpace(src) == "" {
+		src = in.NormalizedContent
+	}
+	if strings.TrimSpace(src) == "" {
+		return
+	}
+	res := contentdetect.Normalize(src, kind)
+	in.RawContent = res.Text
+	in.NormalizedContent = res.Text
+	if res.Kind == "code" && (in.Type == "" || in.Type == "markdown" || in.Type == "plain_text" || in.Type == "text") {
+		in.Type = "code"
+	} else if res.Kind == "text" && strings.Contains(res.Text, "```") && (in.Type == "markdown" || in.Type == "plain_text" || in.Type == "") {
+		in.Type = "mixed"
+	}
 }
 
 type UpdateInput struct {
@@ -123,6 +149,10 @@ func clampMark(v int) (int, error) {
 func (s *Store) Create(ctx context.Context, in CreateInput, deviceID string) (Document, error) {
 	if strings.TrimSpace(in.Title) == "" {
 		return Document{}, fmt.Errorf("%w: title required", ErrInvalid)
+	}
+	prepareContent(&in)
+	if in.Type == "" {
+		in.Type = "markdown"
 	}
 	if !validTypes[in.Type] {
 		return Document{}, fmt.Errorf("%w: invalid type", ErrInvalid)
@@ -202,6 +232,7 @@ func (s *Store) UpsertByTitle(ctx context.Context, in CreateInput, deviceID stri
 	if title == "" {
 		return Document{}, false, fmt.Errorf("%w: title required", ErrInvalid)
 	}
+	prepareContent(&in)
 	existing, err := s.GetByTitle(ctx, title)
 	if err == nil {
 		upd := UpdateInput{
@@ -390,11 +421,30 @@ func (s *Store) Update(ctx context.Context, id string, in UpdateInput, deviceID 
 		}
 		cur.Type = *in.Type
 	}
-	if in.RawContent != nil {
-		cur.RawContent = *in.RawContent
-	}
-	if in.NormalizedContent != nil {
-		cur.NormalizedContent = *in.NormalizedContent
+	if in.RawContent != nil || in.NormalizedContent != nil {
+		tmp := CreateInput{
+			Type:              cur.Type,
+			RawContent:        cur.RawContent,
+			NormalizedContent: cur.NormalizedContent,
+			ContentKind:       "auto",
+		}
+		if in.RawContent != nil {
+			tmp.RawContent = *in.RawContent
+		}
+		if in.NormalizedContent != nil {
+			tmp.NormalizedContent = *in.NormalizedContent
+		} else if in.RawContent != nil {
+			tmp.NormalizedContent = *in.RawContent
+		}
+		if in.Type != nil {
+			tmp.Type = *in.Type
+		}
+		prepareContent(&tmp)
+		cur.RawContent = tmp.RawContent
+		cur.NormalizedContent = tmp.NormalizedContent
+		if validTypes[tmp.Type] {
+			cur.Type = tmp.Type
+		}
 	}
 	if in.Summary != nil {
 		cur.Summary = *in.Summary

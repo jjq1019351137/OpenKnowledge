@@ -18,6 +18,10 @@ export function CreateOrMark(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['CreateOrMark'](arg1, arg2, arg3, arg4);
 }
 
+export function DeleteDocumentByTitle(arg1) {
+  return window['go']['main']['App']['DeleteDocumentByTitle'](arg1);
+}
+
 export function EnterBallMode() {
   return window['go']['main']['App']['EnterBallMode']();
 }
@@ -64,6 +68,10 @@ export function IsAlwaysOnTop() {
 
 export function IsBallMode() {
   return window['go']['main']['App']['IsBallMode']();
+}
+
+export function ListRecentTitles(arg1) {
+  return window['go']['main']['App']['ListRecentTitles'](arg1);
 }
 
 export function ReadClipboard() {
